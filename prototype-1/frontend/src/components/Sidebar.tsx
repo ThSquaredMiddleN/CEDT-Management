@@ -15,10 +15,11 @@ interface SidebarProps {
   items: SidebarItem[];
   collapsed: boolean;
   onToggle: () => void;
+  bottomAction?: SidebarItem;
   footer?: ReactNode;
 }
 
-export function Sidebar({ items, collapsed, onToggle, footer }: SidebarProps) {
+export function Sidebar({ items, collapsed, onToggle, bottomAction, footer }: SidebarProps) {
   return (
     <aside
       className={cn(
@@ -97,6 +98,47 @@ export function Sidebar({ items, collapsed, onToggle, footer }: SidebarProps) {
           })}
         </div>
       </nav>
+
+      {bottomAction && (
+        <div className={cn("shrink-0", collapsed ? "flex justify-center px-[10px] pb-2 pt-1" : "px-3 pb-2.5 pt-1")}>
+          {(() => {
+            const className = cn(
+              "flex shrink-0 items-center justify-center rounded-lg border border-brand-primary/30 bg-white font-body text-body-sm-emphasize text-brand-primary shadow-sm transition-colors hover:border-brand-primary/60 hover:bg-brand-primary/5 hover:text-button-primary-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary",
+              collapsed ? "size-9" : "min-h-10 w-full gap-2 px-3 py-2",
+            );
+            const content = (
+              <>
+                <span className="flex size-4 shrink-0 items-center justify-center [&>svg]:size-4">
+                  {bottomAction.icon}
+                </span>
+                {!collapsed && <span className="min-w-0 truncate">{bottomAction.label}</span>}
+              </>
+            );
+
+            return bottomAction.to ? (
+              <Link
+                to={bottomAction.to}
+                title={collapsed ? bottomAction.label : undefined}
+                aria-label={collapsed ? bottomAction.label : undefined}
+                aria-current={bottomAction.active ? "page" : undefined}
+                className={className}
+              >
+                {content}
+              </Link>
+            ) : (
+              <button
+                type="button"
+                title={collapsed ? bottomAction.label : undefined}
+                aria-label={collapsed ? bottomAction.label : undefined}
+                aria-current={bottomAction.active ? "page" : undefined}
+                className={className}
+              >
+                {content}
+              </button>
+            );
+          })()}
+        </div>
+      )}
 
       {footer && (
         <div

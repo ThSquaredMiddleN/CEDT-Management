@@ -30,9 +30,11 @@ import { signOut } from "./signOut";
 
 export function AppShell({
   sidebarItems,
+  sidebarBottomAction,
   showGuestProfile = false,
 }: {
   sidebarItems: SidebarItem[];
+  sidebarBottomAction?: SidebarItem;
   showGuestProfile?: boolean;
 }) {
   const { user } = useAuth();
@@ -150,6 +152,7 @@ export function AppShell({
         items={sidebarItems}
         collapsed={sidebarCollapsed}
         onToggle={() => setSidebarCollapsed((collapsed) => !collapsed)}
+        bottomAction={sidebarBottomAction}
         footer={sidebarFooter}
       />
       <div className="flex min-w-0 flex-1 flex-col">
