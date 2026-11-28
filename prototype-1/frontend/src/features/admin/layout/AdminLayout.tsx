@@ -31,9 +31,14 @@ const ADMIN_SIDEBAR_ITEMS: (SidebarItem & { permission?: string })[] = [
   { label: "Receipt checks", icon: <DocumentMagnifyingGlassIcon />, to: RECEIPTS_PATH, permission: "receipts.view" },
   { label: "การแจ้งเตือน LINE", icon: <ChatBubbleLeftRightIcon />, to: "/admin/line", permission: "line.use" },
   { label: "สิทธิ์ผู้ใช้", icon: <KeyIcon />, to: "/admin/access", permission: "core.permissions.manage" },
-  // Back to the portal (news, booking, course change for students, LINE settings).
-  { label: "หน้าเว็บหลัก", icon: <GlobeAltIcon />, to: "/" },
 ];
+
+// Back to the portal (news, booking, course change for students, LINE settings).
+const PORTAL_SWITCH_ITEM: SidebarItem = {
+  label: "หน้าเว็บหลัก",
+  icon: <GlobeAltIcon />,
+  to: "/",
+};
 
 export function AdminLayout() {
   const { pathname } = useLocation();
@@ -42,8 +47,8 @@ export function AdminLayout() {
     ({ permission: _permission, ...item }) => ({
       ...item,
       active:
-        // "/" would prefix-match every path, so the portal link and the admin home match exactly.
-        item.to === "/admin" || item.to === "/"
+        // "/admin" would prefix-match every admin path, so the admin home matches exactly.
+        item.to === "/admin"
           ? pathname === item.to
           : item.to
             ? item.to === "/admin/storage"
@@ -54,5 +59,5 @@ export function AdminLayout() {
     }),
   );
 
-  return <AppShell sidebarItems={items} showGuestProfile />;
+  return <AppShell sidebarItems={items} sidebarBottomAction={PORTAL_SWITCH_ITEM} showGuestProfile />;
 }
