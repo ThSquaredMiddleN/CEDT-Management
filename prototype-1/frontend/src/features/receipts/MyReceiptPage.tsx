@@ -185,7 +185,8 @@ export function MyReceiptPage() {
   // The upload's own answer is used until the list has caught up; a list row as new or newer wins, so a staff
   // re-check or settle since the upload is shown, not the stale upload answer.
   const listRow = list.data ? items.find((i) => i.term === list.data.term) : undefined;
-  const fresh = upload.data?.check;
+  // Scoped to the list's term, so an answer from before a term rollover never shows as this term's result.
+  const fresh = upload.data?.check.term === list.data?.term ? upload.data?.check : undefined;
   const current =
     fresh && (!listRow || new Date(fresh.createdAt).getTime() > new Date(listRow.createdAt).getTime())
       ? fresh
@@ -279,7 +280,8 @@ export function MyReceiptPage() {
         </Card>
       )}
 
-      {current && <ResultCard check={current} canUpload={!locked && !atLimit} />}
+      {/* current.uploadsLeft too: right after the last allowed upload, before the list has refetched. */}
+      {current && <ResultCard check={current} canUpload={!locked && !atLimit && current.uploadsLeft > 0} />}
 
       <section className="flex flex-col gap-3">
         <h2 className="text-lg font-semibold tracking-tight">ใบเสร็จที่ส่งแล้ว</h2>
