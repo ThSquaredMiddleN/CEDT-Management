@@ -8,7 +8,7 @@ import type { FastifyInstance } from "fastify";
 import { buildApp } from "../../src/app.js";
 import { config } from "../../src/config.js";
 import { prisma } from "../../src/db.js";
-import { currentTerm } from "../../src/modules/receipts/service.js";
+import { currentTerm, RECEIPT_LIMIT_MESSAGE, RECEIPT_LOCKED_MESSAGE } from "../../src/modules/receipts/service.js";
 import {
   MADE_UP_NAME,
   sidecarOk,
@@ -554,7 +554,7 @@ describe("student receipts (POST and GET /receipts/mine)", () => {
     expect(res.statusCode).toBe(200);
     const body = res.json() as { check: Record<string, unknown>; fields?: unknown };
     expect(Object.keys(body)).toEqual(["check"]);
-    expect(Object.keys(body.check).sort()).toEqual(["checks", "createdAt", "id", "kind", "settleNote", "settlement", "staffChecked", "term", "verdict"]);
+    expect(Object.keys(body.check).sort()).toEqual(["checks", "createdAt", "id", "kind", "settleNote", "settlement", "staffChecked", "term", "uploadsLeft", "verdict"]);
     expect(body.check).toMatchObject({ term: currentTerm(), kind: "pdf", verdict: "fail" });
     expect(body.check.checks).toContainEqual({ name: "Not submitted before", state: "fail" });
     expect(res.body).not.toContain(S_B);
@@ -805,13 +805,17 @@ describe("student receipts (POST and GET /receipts/mine)", () => {
 
     const res = await listMine(studentCookie);
     expect(res.statusCode).toBe(200);
-    expect(Object.keys(res.json()).sort()).toEqual(["fileDays", "items", "locked"]);
-    expect(res.json()).toMatchObject({ fileDays: config.RECEIPT_FILE_DAYS });
+    expect(Object.keys(res.json()).sort()).toEqual(["fileDays", "items", "locked", "term", "uploadsLeft"]);
+    expect(res.json()).toMatchObject({
+      fileDays: config.RECEIPT_FILE_DAYS,
+      term: currentTerm(),
+      uploadsLeft: config.RECEIPT_UPLOAD_LIMIT - 1,
+    });
     const items = (res.json() as { items: Record<string, unknown>[] }).items;
     expect(items.map((i) => i.term)).toEqual([currentTerm(), TERM_OLD]);
     expect(items[1]!.id).toBe(old.id);
     for (const item of items) {
-      expect(Object.keys(item).sort()).toEqual(["checks", "createdAt", "id", "kind", "settleNote", "settlement", "staffChecked", "term", "verdict"]);
+      expect(Object.keys(item).sort()).toEqual(["checks", "createdAt", "id", "kind", "settleNote", "settlement", "staffChecked", "term", "uploadsLeft", "verdict"]);
       for (const c of item.checks as Record<string, unknown>[]) expect(Object.keys(c).sort()).toEqual(["name", "state"]);
     }
     expect(res.body).not.toContain(S_A);
@@ -842,6 +846,117 @@ describe("student receipts (POST and GET /receipts/mine)", () => {
     const before = fake.calls.length;
     expect((await submitMine(noRoleCookie, {})).statusCode).toBe(403);
     expect((await listMine(noRoleCookie)).statusCode).toBe(403);
+    expect(fake.calls.length).toBe(before);
+  });
+});
+
+describe("student upload limit (RECEIPT_UPLOAD_LIMIT)", () => {
+  const LIMIT = 3; // lowered for the test (the default is 5); restored after the block
+  const limitOriginal = config.RECEIPT_UPLOAD_LIMIT;
+  const warnChecks: SidecarCheckRow[] = [{ name: "Belongs to this student", state: "warn", detail: "prefix only" }];
+  let studentCookie: string;
+  let n = 0;
+
+  const postMine = () => {
+    const body = formBody({}, { type: "application/pdf", data: PDF_BYTES });
+    return app.inject({
+      method: "POST",
+      url: "/api/v1/receipts/mine",
+      headers: { cookie: studentCookie, "x-requested-with": "XMLHttpRequest", "content-type": body.contentType },
+      payload: body.payload,
+    });
+  };
+  // A fresh reference per upload, so the duplicate check never decides a verdict here.
+  const uploadWarn = () => {
+    fake.reply = (call) => sidecarOk(call, { reference: `RC-LIMIT-${++n}`, checks: warnChecks });
+    return postMine();
+  };
+  const listMine = () => app.inject({ method: "GET", url: "/api/v1/receipts/mine", headers: { cookie: studentCookie } });
+  const uploadsLeftNow = async () => {
+    const items = (await listMine()).json().items as { term: string; uploadsLeft: number }[];
+    return items.find((i) => i.term === currentTerm())?.uploadsLeft;
+  };
+  const rowOwn = () =>
+    prisma.receiptCheck.findUniqueOrThrow({ where: { studentId_term: { studentId: S_OWN, term: currentTerm() } } });
+  const savedCount = async () =>
+    (await prisma.receiptCheck.findUnique({ where: { studentId_term: { studentId: S_OWN, term: currentTerm() } } }))
+      ?.studentUploads ?? 0;
+  const settle = (id: string, body: unknown) =>
+    app.inject({ method: "POST", url: `/api/v1/receipts/${id}/settle`, headers: { cookie, "x-requested-with": "XMLHttpRequest" }, payload: body as object });
+
+  beforeAll(async () => {
+    studentCookie = await login("student@test.local", "test1234");
+  });
+  beforeEach(async () => {
+    config.RECEIPT_UPLOAD_LIMIT = LIMIT;
+    await cleanup();
+  });
+  afterAll(async () => {
+    config.RECEIPT_UPLOAD_LIMIT = limitOriginal;
+    await cleanup();
+  });
+
+  it("counts saved uploads down to the limit, then answers 429 without calling the OCR service", async () => {
+    expect(await uploadsLeftNow()).toBe(undefined); // no row yet: nothing to show
+    // A receipt the OCR cannot read (422) is not a saved upload, so it does not count.
+    fake.reply = () => sidecarUnreadable();
+    expect((await postMine()).statusCode).toBe(422);
+    expect(await savedCount()).toBe(0);
+
+    for (let i = 1; i <= LIMIT; i++) {
+      expect((await uploadWarn()).statusCode).toBe(200);
+      expect(await savedCount()).toBe(i);
+      expect(await uploadsLeftNow()).toBe(LIMIT - i);
+    }
+    const before = fake.calls.length;
+    const res = await uploadWarn();
+    expect(res.statusCode).toBe(429);
+    expect(res.json().error).toMatchObject({ code: "TOO_MANY_REQUESTS", message: RECEIPT_LIMIT_MESSAGE });
+    expect(fake.calls.length).toBe(before);
+    expect(await savedCount()).toBe(LIMIT);
+    expect(await uploadsLeftNow()).toBe(0);
+  });
+
+  it("a staff Fail settle gives the student the full allowance back", async () => {
+    for (let i = 0; i < LIMIT; i++) expect((await uploadWarn()).statusCode).toBe(200);
+    expect((await uploadWarn()).statusCode).toBe(429);
+
+    const row = await rowOwn();
+    expect((await settle(row.id, { decision: "fail", note: "send a clearer copy" })).statusCode).toBe(200);
+    expect(await savedCount()).toBe(0);
+    expect(await uploadsLeftNow()).toBe(LIMIT);
+
+    expect((await uploadWarn()).statusCode).toBe(200);
+    expect(await savedCount()).toBe(1);
+  });
+
+  it("a staff check starts the count again at 0", async () => {
+    for (let i = 0; i < 2; i++) expect((await uploadWarn()).statusCode).toBe(200);
+    expect(await savedCount()).toBe(2);
+
+    // Staff check the term: the student is now locked until staff settle it.
+    fake.reply = (call) => sidecarOk(call, { reference: "RC-LIMIT-STAFF", checks: warnChecks });
+    expect((await pdf({ studentId: S_OWN, term: currentTerm() })).statusCode).toBe(200);
+    expect(await savedCount()).toBe(0);
+    expect((await listMine()).json()).toMatchObject({ locked: true });
+
+    // Staff fail it: the student is unlocked and has the full allowance.
+    expect((await settle((await rowOwn()).id, { decision: "fail", note: "send a clearer copy" })).statusCode).toBe(200);
+    expect(await uploadsLeftNow()).toBe(LIMIT);
+  });
+
+  it("a locked term answers 409, not 429, even when the count is also at the limit", async () => {
+    expect((await uploadWarn()).statusCode).toBe(200);
+    expect((await uploadWarn()).statusCode).toBe(200);
+    // The last allowed upload passes: the term is locked and the count has reached the limit.
+    fake.reply = (call) => sidecarOk(call, { reference: `RC-LIMIT-${++n}` });
+    expect((await postMine()).json()).toMatchObject({ check: { verdict: "ok" } });
+    expect(await savedCount()).toBe(LIMIT);
+
+    const before = fake.calls.length;
+    const res = await uploadWarn();
+    expect(res.statusCode).toBe(409);
+    expect(res.json().error).toMatchObject({ code: "CONFLICT", message: RECEIPT_LOCKED_MESSAGE });
     expect(fake.calls.length).toBe(before);
   });
 });

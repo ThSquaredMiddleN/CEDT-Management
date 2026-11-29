@@ -238,6 +238,14 @@ class StoredCopyTest(ServerCase):
         pix = self.decoded(body["stored_copy"])
         self.assertEqual((pix.width, pix.height), (870, 489))  # aspect kept: 900 * 870 / 1600
 
+    def test_full_size_phone_png_comes_back_as_870_wide_jpeg(self):
+        # A screenshot straight off a phone (1179 x 2556, with an alpha channel) rather than one LINE recompressed.
+        status, body = self.post(make_png(1179, 2556, alpha=True), "image/png")
+        self.assertEqual(status, 200)
+        pix = self.decoded(body["stored_copy"])
+        self.assertEqual((pix.width, pix.height), (870, 1886))  # 2556 * 870 / 1179
+        self.assertLess(len(base64.b64decode(body["stored_copy"]["data"])), 1024 * 1024)
+
     def test_narrow_png_keeps_its_size(self):
         status, body = self.post(make_png(600, 400), "image/png")
         self.assertEqual(status, 200)
