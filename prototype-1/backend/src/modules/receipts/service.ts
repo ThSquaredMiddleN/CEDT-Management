@@ -5,7 +5,7 @@ import { audit } from "../../core/audit.js";
 import { deleteFileRecord, readFile, withFileTransaction, type FileWriter } from "../../core/files.js";
 import { prisma, type Tx } from "../../db.js";
 import { can, loadSessionUser, type SessionUser } from "../../core/permissions.js";
-import { AppError, conflict, notFound } from "../../lib/errors.js";
+import { AppError, conflict, notFound, tooManyRequests } from "../../lib/errors.js";
 
 /** Receipts are buffered in memory (max 10 MB) and forwarded to the OCR sidecar. Only its JPEG copy is stored (see checkReceipt). */
 export interface UploadedFile {
@@ -172,6 +172,12 @@ export interface CheckInput {
 }
 
 export const RECEIPT_LOCKED_MESSAGE = "This term's receipt is already checked. Ask staff to change it.";
+export const RECEIPT_LIMIT_MESSAGE = "This term's upload limit is reached. Ask staff to check your receipt.";
+
+/** The student's own saved uploads for the term have reached RECEIPT_UPLOAD_LIMIT. No row means none yet. */
+export function uploadLimitReached(row: { studentUploads: number } | null): boolean {
+  return row !== null && row.studentUploads >= config.RECEIPT_UPLOAD_LIMIT;
+}
 
 /** Runs one receipt through the sidecar, records the check (one row per student and term) and returns the fields for display. */
 export async function checkReceipt(input: CheckInput) {
@@ -253,10 +259,15 @@ export async function checkReceipt(input: CheckInput) {
       settledAt: null,
     };
 
+    // Only a student's own saved upload counts toward the term limit. A staff check starts the count again at 0.
     return db.receiptCheck.upsert({
       where: { studentId_term: { studentId: input.studentId, term } },
-      create: { studentId: input.studentId, term, ...data },
-      update: { ...data, createdAt: new Date() },
+      create: { studentId: input.studentId, term, ...data, studentUploads: input.selfService ? 1 : 0 },
+      update: {
+        ...data,
+        createdAt: new Date(),
+        studentUploads: input.selfService ? { increment: 1 } : 0,
+      },
     });
   };
   const staleKeys: string[] = [];
@@ -276,6 +287,7 @@ export async function checkReceipt(input: CheckInput) {
         where: { studentId_term: { studentId: input.studentId, term } },
       });
       if (studentLocked(current, input.checkedById)) throw conflict(RECEIPT_LOCKED_MESSAGE);
+      if (uploadLimitReached(current)) throw tooManyRequests(RECEIPT_LIMIT_MESSAGE);
     }
     if (reference) await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${reference}))`;
     return save(tx, files);
@@ -355,6 +367,8 @@ export async function settleReceiptCheck(id: string, input: z.infer<typeof settl
         settledAt: new Date(),
         fileId: null,
         ocrName: null,
+        // A Fail tells the student to upload again, so they get the full allowance back.
+        ...(input.decision === "fail" ? { studentUploads: 0 } : {}),
       },
     });
     // No note and no name in the audit row.
@@ -396,6 +410,7 @@ export function studentView(
     checkedById: string | null;
     settlement: string | null;
     settleNote: string | null;
+    studentUploads: number;
   },
   viewerId: string,
 ) {
@@ -414,6 +429,8 @@ export function studentView(
     // Staff's decision on a warn. The note is shown only for a Fail: it tells the student what to fix.
     settlement: row.settlement === "pass" || row.settlement === "fail" ? row.settlement : null,
     settleNote: row.settlement === "fail" ? row.settleNote : null,
+    // Saved uploads the student may still make this term (a count only, not the row).
+    uploadsLeft: Math.max(0, config.RECEIPT_UPLOAD_LIMIT - row.studentUploads),
   };
 }
 
@@ -527,6 +544,8 @@ export async function lineSummary(userId: string): Promise<LineSummary> {
   const second = studentLocked(row, me.id)
     ? // A warn staff ran is still waiting for their decision, so it doesn't say "checked".
       `${verdict === "warn" ? "" : staffChecked ? "เจ้าหน้าที่ตรวจแล้ว " : "ระบบตรวจอัตโนมัติแล้ว "}${LOCKED_NOTE}`
-    : "เจ้าหน้าที่ยังไม่ตรวจ ส่งใหม่ได้ที่หน้าเว็บ";
+    : uploadLimitReached(row)
+      ? "เจ้าหน้าที่ยังไม่ตรวจ ส่งครบจำนวนครั้งแล้ว กรุณาติดต่อเจ้าหน้าที่"
+      : "เจ้าหน้าที่ยังไม่ตรวจ ส่งใหม่ได้ที่หน้าเว็บ";
   return { text: `ใบเสร็จภาคการศึกษานี้: ${label}\n${second}`, link };
 }

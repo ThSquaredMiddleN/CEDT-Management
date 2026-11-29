@@ -427,7 +427,10 @@ export const receiptFileUrl = (id: string) => `/api/v1/receipts/${id}/file`;
 export function useMyReceipts() {
   return useQuery({
     queryKey: qk.myReceipts,
-    queryFn: () => api<{ items: MyReceiptCheck[]; locked: boolean; fileDays: number }>("/receipts/mine"),
+    queryFn: () =>
+      api<{ items: MyReceiptCheck[]; term: string; locked: boolean; uploadsLeft: number; fileDays: number }>(
+        "/receipts/mine",
+      ),
   });
 }
 

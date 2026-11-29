@@ -111,6 +111,8 @@ function describeUploadError(err: unknown): string {
         return "ใบเสร็จของภาคการศึกษานี้ตรวจแล้ว หากต้องการเปลี่ยน กรุณาติดต่อเจ้าหน้าที่";
       case 415:
         return "รองรับเฉพาะไฟล์ PDF, JPG หรือ PNG";
+      case 429:
+        return "ส่งใบเสร็จของภาคการศึกษานี้ครบจำนวนครั้งแล้ว กรุณาติดต่อเจ้าหน้าที่";
       case 422:
         return "อ่านใบเสร็จนี้ไม่ได้ ลองอัปโหลดภาพหน้าจอที่ชัดกว่า หรือไฟล์ PDF";
       case 502:
@@ -124,9 +126,9 @@ function describeUploadError(err: unknown): string {
   return "ตรวจใบเสร็จไม่สำเร็จ ลองใหม่";
 }
 
-function ResultCard({ check, locked }: { check: MyReceiptCheck; locked: boolean }) {
-  // No "upload again" hint once the term is locked (only staff can change it then), or once staff passed it.
-  const needsAction = check.verdict !== "ok" && check.settlement !== "pass" && !locked;
+function ResultCard({ check, canUpload }: { check: MyReceiptCheck; canUpload: boolean }) {
+  // No "upload again" hint once the student can't upload (locked, or at the limit), or once staff passed it.
+  const needsAction = check.verdict !== "ok" && check.settlement !== "pass" && canUpload;
   return (
     <Card className="flex flex-col gap-5 p-6">
       <div className="flex flex-col gap-2">
@@ -175,7 +177,19 @@ export function MyReceiptPage() {
   const items = list.data?.items ?? [];
   // The server decides the lock (a settled pass, or a term staff checked). A 409 from a stale page gets the same message.
   const locked = list.data?.locked ?? false;
+  // The upload limit: at 0 the form is replaced by "contact staff", like the lock.
+  const uploadsLeft = list.data?.uploadsLeft;
+  const atLimit = !locked && uploadsLeft === 0;
   const fileDays = list.data?.fileDays;
+  // The result card shows this term's row only, never an older term's (the lock and the limit are this term's).
+  // The upload's own answer is used until the list has caught up; a list row as new or newer wins, so a staff
+  // re-check or settle since the upload is shown, not the stale upload answer.
+  const listRow = list.data ? items.find((i) => i.term === list.data.term) : undefined;
+  const fresh = upload.data?.check;
+  const current =
+    fresh && (!listRow || new Date(fresh.createdAt).getTime() > new Date(listRow.createdAt).getTime())
+      ? fresh
+      : listRow;
 
   const onSubmit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -192,10 +206,12 @@ export function MyReceiptPage() {
     form.append("file", file);
     setLocalNotice(null);
     upload.mutate(form, {
-      // 409: staff (or an earlier upload) settled the term while this page was open. Reload the list so the
-      // locked note replaces the form.
+      // 409: staff (or an earlier upload) settled the term while this page was open. 429: the term's upload limit
+      // was reached (another tab). Reload the list so the locked or limit note replaces the form.
       onError: (err) => {
-        if (err instanceof ApiError && err.status === 409) void qc.invalidateQueries({ queryKey: qk.myReceipts });
+        if (err instanceof ApiError && (err.status === 409 || err.status === 429)) {
+          void qc.invalidateQueries({ queryKey: qk.myReceipts });
+        }
       },
     });
   };
@@ -217,6 +233,12 @@ export function MyReceiptPage() {
             ใบเสร็จของภาคการศึกษานี้ตรวจแล้ว หากต้องการเปลี่ยนใบเสร็จ กรุณาติดต่อเจ้าหน้าที่
           </p>
         </Card>
+      ) : atLimit ? (
+        <Card className="p-6">
+          <p role="status" className="text-sm text-neutral-700">
+            ส่งใบเสร็จของภาคการศึกษานี้ครบจำนวนครั้งแล้ว กรุณาติดต่อเจ้าหน้าที่
+          </p>
+        </Card>
       ) : (
         <Card className="p-6">
           <form onSubmit={onSubmit} noValidate className="flex flex-col gap-4">
@@ -232,7 +254,10 @@ export function MyReceiptPage() {
                   setLocalNotice(null);
                 }}
               />
-              <p className="text-xs text-neutral-500">PDF, JPG หรือ PNG ไม่เกิน 10 MB</p>
+              <p className="text-xs text-neutral-500">
+                PDF, JPG หรือ PNG ไม่เกิน 10 MB
+                {uploadsLeft !== undefined && uploadsLeft <= 2 && ` · ส่งได้อีก ${uploadsLeft} ครั้ง`}
+              </p>
             </div>
 
             <div className="flex justify-end">
@@ -254,7 +279,7 @@ export function MyReceiptPage() {
         </Card>
       )}
 
-      {(upload.data?.check ?? items[0]) && <ResultCard check={upload.data?.check ?? items[0]!} locked={locked} />}
+      {current && <ResultCard check={current} canUpload={!locked && !atLimit} />}
 
       <section className="flex flex-col gap-3">
         <h2 className="text-lg font-semibold tracking-tight">ใบเสร็จที่ส่งแล้ว</h2>

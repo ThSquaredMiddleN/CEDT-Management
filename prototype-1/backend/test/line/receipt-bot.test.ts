@@ -172,6 +172,19 @@ describe("receipt status, linked student", () => {
     expectNoLeak(m);
   });
 
+  it("own check, warn, upload limit reached: no resend, contact staff", async () => {
+    await addRow(S_OWN, "warn", studentId);
+    await prisma.receiptCheck.updateMany({
+      where: { studentId: S_OWN, term: currentTerm() },
+      data: { studentUploads: config.RECEIPT_UPLOAD_LIMIT },
+    });
+    const m = await ask("สถานะใบเสร็จ");
+    expect(m.text).toContain("รอเจ้าหน้าที่ตรวจ");
+    expect(m.text).toContain("ส่งครบจำนวนครั้งแล้ว กรุณาติดต่อเจ้าหน้าที่");
+    expect(m.text).not.toContain(RESEND);
+    expectNoLeak(m);
+  });
+
   it("own check, fail: not passed, can resend", async () => {
     await addRow(S_OWN, "fail", studentId);
     const m = await ask("receipt");

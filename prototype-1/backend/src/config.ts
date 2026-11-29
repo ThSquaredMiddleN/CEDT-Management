@@ -58,6 +58,8 @@ const schema = z.object({
   RECEIPT_KEEP_ALL_FILES: z.preprocess(emptyAsUnset, z.enum(["true", "1", "false", "0"]).default("true")).transform(
     (v) => v === "true" || v === "1",
   ),
+  // Most saved uploads one student may make per term (their own, not staff's). Past it they are told to contact staff (429).
+  RECEIPT_UPLOAD_LIMIT: z.preprocess(emptyAsUnset, z.coerce.number().int().positive().default(5)),
   // Course Change demo/test hook: pretend "today" is this date (YYYY-MM-DD) so any week of
   // the term — and therefore any of flows A/B/C — can be shown on demand. Unset = real date.
   COURSE_CHANGE_TODAY: z

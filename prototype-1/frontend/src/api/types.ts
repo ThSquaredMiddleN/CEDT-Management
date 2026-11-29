@@ -336,4 +336,6 @@ export interface MyReceiptCheck {
   /** Staff decision on a warn check. `fail` comes with `settleNote`, the reason shown to the student. */
   settlement: ReceiptSettlement | null;
   settleNote: string | null;
+  /** Saved uploads this student may still make for the term (the server's RECEIPT_UPLOAD_LIMIT, minus those already saved). */
+  uploadsLeft: number;
 }

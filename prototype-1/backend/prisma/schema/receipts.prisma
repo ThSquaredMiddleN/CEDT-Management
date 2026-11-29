@@ -25,7 +25,9 @@ model ReceiptCheck {
   /// users.id of the staff member who settled (no relation; looked up by name when listing).
   settledById   String?   @map("settled_by") @db.Uuid
   settledAt     DateTime? @map("settled_at") @db.Timestamptz(6)
-  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  /// The student's own saved uploads for this term (RECEIPT_UPLOAD_LIMIT caps them). Reset to 0 by a staff check or a Fail settle.
+  studentUploads Int      @default(0) @map("student_uploads")
+  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt     DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   checkedBy User @relation(fields: [checkedById], references: [id])

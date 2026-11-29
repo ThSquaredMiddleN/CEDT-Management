@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { config } from "../../config.js";
-import { AppError, badRequest, conflict, forbidden } from "../../lib/errors.js";
+import { AppError, badRequest, conflict, forbidden, tooManyRequests } from "../../lib/errors.js";
 import { removeStoredFile } from "../../core/files.js";
 import { can, type SessionUser } from "../../core/permissions.js";
 import { requireUser } from "../../plugins/auth.js";
@@ -14,12 +14,14 @@ import {
   listOwnReceiptChecks,
   listReceiptChecks,
   OcrUnavailableError,
+  RECEIPT_LIMIT_MESSAGE,
   RECEIPT_LOCKED_MESSAGE,
   receiptFileFor,
   settleReceiptCheck,
   settleSchema,
   staffRowViews,
   studentView,
+  uploadLimitReached,
   type UploadedFile,
 } from "./service.js";
 
@@ -129,9 +131,13 @@ export async function receiptRoutes(app: FastifyInstance): Promise<void> {
     if (!file) throw badRequest("A `file` field is required");
 
     const term = currentTerm();
-    // Checked before the OCR call, so a locked upload costs nothing.
-    if (studentLocked(await ownCheckForTerm(studentId, term), me.id)) {
+    // Checked before the OCR call, so a locked or over-limit upload costs nothing. One read serves both checks.
+    const ownRow = await ownCheckForTerm(studentId, term);
+    if (studentLocked(ownRow, me.id)) {
       throw conflict(RECEIPT_LOCKED_MESSAGE);
+    }
+    if (uploadLimitReached(ownRow)) {
+      throw tooManyRequests(RECEIPT_LIMIT_MESSAGE);
     }
 
     try {
@@ -152,11 +158,16 @@ export async function receiptRoutes(app: FastifyInstance): Promise<void> {
     const studentId = ownStudentNo(me);
     const rows = await listOwnReceiptChecks(studentId);
     const term = currentTerm();
+    const current = rows.find((r) => r.term === term) ?? null;
+    // `term`: the current term, so the page shows only that term's row in its result card.
     // `locked`: this term's upload is settled, so the page shows "contact staff" instead of the form.
+    // `uploadsLeft`: how many more uploads the student may send this term.
     // `fileDays`: how long the server keeps the uploaded copy for staff (the student page quotes it).
     return {
       items: rows.map((r) => studentView(r, me.id)),
-      locked: studentLocked(rows.find((r) => r.term === term) ?? null, me.id),
+      term,
+      locked: studentLocked(current, me.id),
+      uploadsLeft: Math.max(0, config.RECEIPT_UPLOAD_LIMIT - (current?.studentUploads ?? 0)),
       fileDays: config.RECEIPT_FILE_DAYS,
     };
   });
